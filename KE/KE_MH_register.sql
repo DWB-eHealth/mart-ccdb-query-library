@@ -10,9 +10,6 @@
 --   * mental_health_discharge     -> date column: discharge_date
 --
 -- Column names follow the variable lists provided (snake_case). Single-select diagnosis/syndrome columns are assumed.
-
--- The first CTE builds the frame for patients entering and exiting the cohort. This frame is based on the MH intake form and the MH discharge form. 
-
 -- =====================================================================================
 
 WITH
@@ -51,6 +48,37 @@ cohort AS (
 		ORDER BY d.discharge_date ASC
 		LIMIT 1
 	) mhd ON TRUE
+),
+
+-- 2b. REFERRALS entered on the intake form. Each option is stored one row per answer in its own table,
+--     so they are combined into one comma-separated value per enrolment (linked by the intake encounter).
+intake_internal_referrals AS (
+	SELECT c.intake_encounter_id, STRING_AGG(DISTINCT r.internal_referrals, ', ' ORDER BY r.internal_referrals) AS internal_referrals
+	FROM cohort c
+	JOIN internal_referrals r ON r.encounter_id = c.intake_encounter_id   -- ASSUMPTION: encounter_id link
+	WHERE r.internal_referrals IS NOT NULL
+	GROUP BY c.intake_encounter_id
+),
+intake_external_referrals AS (
+	SELECT c.intake_encounter_id, STRING_AGG(DISTINCT r.external_referrals, ', ' ORDER BY r.external_referrals) AS external_referrals
+	FROM cohort c
+	JOIN external_referrals r ON r.encounter_id = c.intake_encounter_id   -- ASSUMPTION: encounter_id link
+	WHERE r.external_referrals IS NOT NULL
+	GROUP BY c.intake_encounter_id
+),
+
+-- 2c. STRESSORS entered on the intake form: each of the three stressors is stored in its own table
+--     (stressor_1, stressor_2, stressor_3), linked to the intake encounter.
+intake_stressors AS (
+	SELECT
+		c.intake_encounter_id,
+		s1.stressor_1,
+		s2.stressor_2,
+		s3.stressor_3
+	FROM cohort c
+	LEFT JOIN stressor_1 s1 ON s1.encounter_id = c.intake_encounter_id   -- ASSUMPTION: encounter_id link
+	LEFT JOIN stressor_2 s2 ON s2.encounter_id = c.intake_encounter_id
+	LEFT JOIN stressor_3 s3 ON s3.encounter_id = c.intake_encounter_id
 ),
 
 -- 3. COHORT_CONSULTATIONS: every initial assessment / follow-up that falls inside an enrolment.
@@ -349,7 +377,7 @@ SELECT
 	pid."Patient_Identifier",
 	c.patient_id,
 	c.intake_encounter_id,
-	pa."Other_patient_identifier",
+	pa."otherPatientIdentifier",
 
 	-- age
 	ab.age_fixed::int AS age_current,
@@ -373,9 +401,9 @@ SELECT
 
 	-- demographics
 	pdd.gender,
-	pa."patientCity" AS zone,
+	piv.state_province AS zone,
 	pa."Education_level",
-	pa."Personal_Situation",
+	pa."Personal_situation",
 	pa."Living_conditions",
 
 	-- enrolment and discharge
@@ -397,41 +425,41 @@ SELECT
 
 	-- referrals (entered on the intake form)
 	mhi.source_of_initial_patient_referral,
-	mhi.internal_referrals,   -- options: Social Support / Trauma / SGBV / SRH / Psychologist
-	mhi.external_referrals,   -- options: Psychiatrist / Legal
-	CASE WHEN mhi.internal_referrals ILIKE '%Social Support%' THEN 1 END AS "internal referral: social support",
-	CASE WHEN mhi.internal_referrals ILIKE '%Trauma%' THEN 1 END AS "internal referral: trauma",
-	CASE WHEN mhi.internal_referrals ILIKE '%SGBV%' THEN 1 END AS "internal referral: sgbv",
-	CASE WHEN mhi.internal_referrals ILIKE '%SRH%' THEN 1 END AS "internal referral: srh",
-	CASE WHEN mhi.internal_referrals ILIKE '%Psychologist%' THEN 1 END AS "internal referral: psychologist",
-	CASE WHEN mhi.external_referrals ILIKE '%Psychiatrist%' THEN 1 END AS "external referral: psychiatrist",
-	CASE WHEN mhi.external_referrals ILIKE '%Legal%' THEN 1 END AS "external referral: legal",
+	ir.internal_referrals,   -- options: Social Support / Trauma / SGBV / SRH / Psychologist
+	er.external_referrals,   -- options: Psychiatrist / Legal
+	CASE WHEN ir.internal_referrals ILIKE '%Social Support%' THEN 1 END AS "internal referral: social support",
+	CASE WHEN ir.internal_referrals ILIKE '%Trauma%' THEN 1 END AS "internal referral: trauma",
+	CASE WHEN ir.internal_referrals ILIKE '%SGBV%' THEN 1 END AS "internal referral: sgbv",
+	CASE WHEN ir.internal_referrals ILIKE '%SRH%' THEN 1 END AS "internal referral: srh",
+	CASE WHEN ir.internal_referrals ILIKE '%Psychologist%' THEN 1 END AS "internal referral: psychologist",
+	CASE WHEN er.external_referrals ILIKE '%Psychiatrist%' THEN 1 END AS "external referral: psychiatrist",
+	CASE WHEN er.external_referrals ILIKE '%Legal%' THEN 1 END AS "external referral: legal",
 
 	-- stressors
-	CASE WHEN 'Non-conflict-related medical condition' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: non-conflict-related medical condition",
-	CASE WHEN 'Conflict-related medical condition' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: conflict-related medical condition",
-	CASE WHEN 'Pre-existing mental health disorder' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: pre-existing mental health disorder",
-	CASE WHEN 'Extreme poverty / Financial crisis' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: extreme poverty / financial crisis",
-	CASE WHEN 'Hard living due to conflict' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: hard living due to conflict",
-	CASE WHEN 'House / property destroyed' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: house/ property destroyed",
-	CASE WHEN 'Intra-family related problem' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: intra-family related problem",
-	CASE WHEN 'Close relative detained / died / missing / injured' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: close relative detained/died/missing/injured",
-	CASE WHEN 'Close relative with medical disease' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: close relative with medical disease",
-	CASE WHEN 'Loss or excessive social role' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: loss or excessive social role",
-	CASE WHEN 'Victim of neglect' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: victim of neglect",
-	CASE WHEN 'Isolated / Social exclusion' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: isolated / social exclusion",
-	CASE WHEN 'Direct witness of violence' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: direct witness of violence",
-	CASE WHEN 'Direct victim of violence' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: direct victim of violence",
-	CASE WHEN 'Survivor of sexual violence' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: survivor of sexual violence",
-	CASE WHEN 'Detained' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: detained",
-	CASE WHEN 'Displaced due to conflict' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: displaced due to conflict",
-	CASE WHEN 'Pregnancy related' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: pregnancy related",
-	CASE WHEN 'Community conflict' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: community conflict",
-	CASE WHEN 'Other' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: other",
-	CASE WHEN 'None' IN (mhi.stressor_1, mhi.stressor_2, mhi.stressor_3) THEN 1 END AS "stressor: none",
-	  (CASE WHEN mhi.stressor_1 IS NOT NULL AND mhi.stressor_1 <> 'None' THEN 1 ELSE 0 END)
-	+ (CASE WHEN mhi.stressor_2 IS NOT NULL AND mhi.stressor_2 <> 'None' THEN 1 ELSE 0 END)
-	+ (CASE WHEN mhi.stressor_3 IS NOT NULL AND mhi.stressor_3 <> 'None' THEN 1 ELSE 0 END) AS stressor_count,
+	CASE WHEN 'Non-conflict-related medical condition' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: non-conflict-related medical condition",
+	CASE WHEN 'Conflict-related medical condition' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: conflict-related medical condition",
+	CASE WHEN 'Pre-existing mental health disorder' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: pre-existing mental health disorder",
+	CASE WHEN 'Extreme poverty / Financial crisis' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: extreme poverty / financial crisis",
+	CASE WHEN 'Hard living due to conflict' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: hard living due to conflict",
+	CASE WHEN 'House / property destroyed' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: house/ property destroyed",
+	CASE WHEN 'Intra-family related problem' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: intra-family related problem",
+	CASE WHEN 'Close relative detained / died / missing / injured' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: close relative detained/died/missing/injured",
+	CASE WHEN 'Close relative with medical disease' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: close relative with medical disease",
+	CASE WHEN 'Loss or excessive social role' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: loss or excessive social role",
+	CASE WHEN 'Victim of neglect' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: victim of neglect",
+	CASE WHEN 'Isolated / Social exclusion' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: isolated / social exclusion",
+	CASE WHEN 'Direct witness of violence' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: direct witness of violence",
+	CASE WHEN 'Direct victim of violence' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: direct victim of violence",
+	CASE WHEN 'Survivor of sexual violence' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: survivor of sexual violence",
+	CASE WHEN 'Detained' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: detained",
+	CASE WHEN 'Displaced due to conflict' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: displaced due to conflict",
+	CASE WHEN 'Pregnancy related' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: pregnancy related",
+	CASE WHEN 'Community conflict' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: community conflict",
+	CASE WHEN 'Other' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: other",
+	CASE WHEN 'None' IN (st.stressor_1, st.stressor_2, st.stressor_3) THEN 1 END AS "stressor: none",
+	  (CASE WHEN st.stressor_1 IS NOT NULL AND st.stressor_1 <> 'None' THEN 1 ELSE 0 END)
+	+ (CASE WHEN st.stressor_2 IS NOT NULL AND st.stressor_2 <> 'None' THEN 1 ELSE 0 END)
+	+ (CASE WHEN st.stressor_3 IS NOT NULL AND st.stressor_3 <> 'None' THEN 1 ELSE 0 END) AS stressor_count,
 	mhi.risk_factor_present,
 	mhi.urgent_status,
 	mhi.previous_mental_health_care_received,
@@ -527,10 +555,14 @@ SELECT
 FROM cohort c
 LEFT JOIN patient_identifier pid ON c.patient_id = pid.patient_id
 LEFT JOIN person_attributes pa ON c.patient_id = pa.person_id
+LEFT JOIN patient_information_view piv ON c.patient_id = piv.person_id
 LEFT JOIN person_details_default pdd ON c.patient_id = pdd.person_id
 LEFT JOIN age_bounds ab ON c.patient_id = ab.person_id
 LEFT JOIN admission_age aa ON c.intake_encounter_id = aa.intake_encounter_id
 LEFT JOIN mental_health_intake mhi ON c.intake_encounter_id = mhi.encounter_id
+LEFT JOIN intake_stressors st ON c.intake_encounter_id = st.intake_encounter_id
+LEFT JOIN intake_internal_referrals ir ON c.intake_encounter_id = ir.intake_encounter_id
+LEFT JOIN intake_external_referrals er ON c.intake_encounter_id = er.intake_encounter_id
 LEFT JOIN mental_health_discharge mhd ON c.discharge_encounter_id = mhd.encounter_id
 LEFT JOIN first_initial_assessment fia ON c.intake_encounter_id = fia.intake_encounter_id
 LEFT JOIN last_syndrome ls ON c.intake_encounter_id = ls.intake_encounter_id
