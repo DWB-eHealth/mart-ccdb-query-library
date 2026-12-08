@@ -8,9 +8,7 @@
 --                                    form type:   type_of_consultation = 'Initial assessment' | 'Follow up'
 --                                    who:         provider_type        = 'Counselor' | 'Psychologist'
 --   * mental_health_discharge     -> date column: discharge_date
---
--- Column names follow the variable lists provided (snake_case). Single-select diagnosis/syndrome columns are assumed.
--- =====================================================================================
+---- =====================================================================================
 
 WITH
 -- 1. INTAKE: every intake, its order per patient (readmissions) and the date of the next intake.
@@ -401,7 +399,7 @@ SELECT
 
 	-- demographics
 	pdd.gender,
-	piv.state_province AS zone,
+	pad.state_province AS zone,
 	pa."Education_level",
 	pa."Personal_situation",
 	pa."Living_conditions",
@@ -555,7 +553,7 @@ SELECT
 FROM cohort c
 LEFT JOIN patient_identifier pid ON c.patient_id = pid.patient_id
 LEFT JOIN person_attributes pa ON c.patient_id = pa.person_id
-LEFT JOIN patient_information_view piv ON c.patient_id = piv.person_id
+LEFT JOIN person_address_default pad ON c.patient_id = pad.person_id
 LEFT JOIN person_details_default pdd ON c.patient_id = pdd.person_id
 LEFT JOIN age_bounds ab ON c.patient_id = ab.person_id
 LEFT JOIN admission_age aa ON c.intake_encounter_id = aa.intake_encounter_id
