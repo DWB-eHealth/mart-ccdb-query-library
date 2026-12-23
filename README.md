@@ -1,1 +1,0 @@
-# mart-cdc-query-library
